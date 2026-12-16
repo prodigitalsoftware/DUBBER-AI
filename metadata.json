@@ -1,0 +1,8 @@
+{
+  "name": "DUBBER AI",
+  "description": "AI Video Dubbing Studio with SRT extraction, translation, automatic timing-synced voice synthesis without API keys, background music and SFX preservation, and MP4 export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
