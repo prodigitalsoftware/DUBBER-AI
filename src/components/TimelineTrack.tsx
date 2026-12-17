@@ -340,8 +340,10 @@ export const TimelineTrack: React.FC<TimelineTrackProps> = ({
       originClientX: e.clientX,
       origStartMs: cue.startMs,
       origEndMs: cue.endMs,
-      minStartMs: prevCue ? prevCue.endMs : 0,
-      maxEndMs: nextCue ? nextCue.startMs : safeDuration,
+      // Preserve already-overlapping model cues as the drag baseline instead
+      // of clamping the selected cue to an invalid neighbour boundary.
+      minStartMs: prevCue ? Math.min(prevCue.endMs, cue.startMs) : 0,
+      maxEndMs: nextCue ? Math.max(nextCue.startMs, cue.endMs) : safeDuration,
       currentStartMs: cue.startMs,
       currentEndMs: cue.endMs,
       moved: false,
@@ -423,8 +425,12 @@ export const TimelineTrack: React.FC<TimelineTrackProps> = ({
   const nudgeSelectedCue = (deltaMs: number) => {
     if (!selectedCue || !onUpdateCueTiming || isBusy) return;
     const sortedIdx = cues.findIndex((c) => c.index === selectedCue.index);
-    const minStart = sortedIdx > 0 ? cues[sortedIdx - 1].endMs : 0;
-    const maxEnd = sortedIdx >= 0 && sortedIdx + 1 < cues.length ? cues[sortedIdx + 1].startMs : safeDuration;
+    const minStart =
+      sortedIdx > 0 ? Math.min(cues[sortedIdx - 1].endMs, selectedCue.startMs) : 0;
+    const maxEnd =
+      sortedIdx >= 0 && sortedIdx + 1 < cues.length
+        ? Math.max(cues[sortedIdx + 1].startMs, selectedCue.endMs)
+        : safeDuration;
     const dur = selectedCue.endMs - selectedCue.startMs;
     const nextStart = clamp(selectedCue.startMs + deltaMs, minStart, Math.max(minStart, maxEnd - dur));
     const nextEnd = nextStart + dur;

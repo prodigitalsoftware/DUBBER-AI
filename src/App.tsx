@@ -58,8 +58,22 @@ function loadSavedGlossary(): PronunciationEntry[] {
   try {
     const raw = localStorage.getItem(GLOSSARY_STORAGE_KEY);
     if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const validCategories = new Set(["brand", "acronym", "name", "custom"]);
+    return parsed.filter((entry): entry is PronunciationEntry => {
+      if (!entry || typeof entry !== "object") return false;
+      const item = entry as Partial<PronunciationEntry>;
+      return (
+        typeof item.id === "string" &&
+        typeof item.term === "string" &&
+        typeof item.phonetic === "string" &&
+        typeof item.category === "string" &&
+        validCategories.has(item.category) &&
+        typeof item.caseSensitive === "boolean" &&
+        typeof item.enabled === "boolean"
+      );
+    });
   } catch {
     return [];
   }
@@ -80,6 +94,7 @@ export default function App() {
 
   const [job, setJob] = useState<DubJobSnapshot | null>(null);
   const [cues, setCues] = useState<SubtitleCue[]>([]);
+  const [cuesTargetLanguage, setCuesTargetLanguage] = useState<string | null>(null);
   const [previewMode, setPreviewMode] = useState<"original" | "dubbed">("original");
   const [showOverlaySubtitles, setShowOverlaySubtitles] = useState(true);
   const [currentTimeMs, setCurrentTimeMs] = useState(0);
@@ -149,6 +164,7 @@ export default function App() {
         }
         if (snap.stage === "completed") {
           setPreviewMode("dubbed");
+          setHasTimingEdits(false);
           es.close();
         } else if (snap.stage === "stopped" || snap.stage === "error") {
           if (snap.stage === "error" && snap.error) {
@@ -167,18 +183,14 @@ export default function App() {
   };
 
   const handleVideoFile = async (file: File) => {
+    if (uploading || isRunning) return;
     setErrorBanner(null);
     setUploading(true);
     setUploadProgress(0);
-    sseRef.current?.close();
-    setJob(null);
-    setCues([]);
-    setHasTimingEdits(false);
-    setPreviewMode("original");
-    setCurrentTimeMs(0);
 
     try {
       const CHUNK_SIZE = Math.floor(1.5 * 1024 * 1024); // 1.5 MB FormData chunks pass all reverse proxies cleanly
+      let importedVideo: VideoMetadata;
 
       if (file.size <= CHUNK_SIZE) {
         const formData = new FormData();
@@ -189,7 +201,7 @@ export default function App() {
           "Failed to import video."
         );
         setUploadProgress(100);
-        setVideoMeta(data);
+        importedVideo = data;
       } else {
         const initData = await fetchApiJson<{ videoId: string }>(
           "/api/dub/upload/init",
@@ -233,8 +245,19 @@ export default function App() {
           true
         );
         setUploadProgress(100);
-        setVideoMeta(meta);
+        importedVideo = meta;
       }
+
+      // Replace the current workspace only after the new video was fully uploaded
+      // and analyzed. A failed import should leave the previous video usable.
+      sseRef.current?.close();
+      setVideoMeta(importedVideo);
+      setJob(null);
+      setCues([]);
+      setCuesTargetLanguage(null);
+      setHasTimingEdits(false);
+      setPreviewMode("original");
+      setCurrentTimeMs(0);
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : "Failed to import video.");
     } finally {
@@ -246,8 +269,6 @@ export default function App() {
   const handleStart = async () => {
     if (!videoMeta || isRunning) return;
     setErrorBanner(null);
-    setHasTimingEdits(false);
-    setPreviewMode("original");
 
     try {
       const data = await fetchApiJson<{ jobId: string; snapshot: DubJobSnapshot }>(
@@ -259,6 +280,10 @@ export default function App() {
         },
         "Failed to start dubbing pipeline."
       );
+      setCues([]);
+      setCuesTargetLanguage(settings.targetLanguage);
+      setHasTimingEdits(false);
+      setPreviewMode("original");
       setJob(data.snapshot);
       attachJobStream(data.jobId);
     } catch (err) {
@@ -286,8 +311,11 @@ export default function App() {
 
   const handleApplyRemix = async () => {
     if (!videoMeta || cues.length === 0 || isRunning) return;
+    if (cuesTargetLanguage && cuesTargetLanguage !== settings.targetLanguage) {
+      await handleStart();
+      return;
+    }
     setErrorBanner(null);
-    setHasTimingEdits(false);
 
     try {
       const data = await fetchApiJson<{ jobId: string; snapshot: DubJobSnapshot }>(
@@ -312,6 +340,10 @@ export default function App() {
 
   const handleApplyAudioMix = async () => {
     if (!videoMeta || cues.length === 0 || isRunning) return;
+    if (cuesTargetLanguage && cuesTargetLanguage !== settings.targetLanguage) {
+      await handleStart();
+      return;
+    }
     setErrorBanner(null);
 
     try {
@@ -344,7 +376,9 @@ export default function App() {
 
   const handleUpdateCueText = (index: number, newTranslatedText: string) => {
     setCues((prev) =>
-      prev.map((c) => (c.index === index ? { ...c, translatedText: newTranslatedText } : c))
+      prev.map((c) =>
+        c.index === index ? { ...c, translatedText: newTranslatedText, audioReady: false } : c
+      )
     );
   };
 
@@ -354,7 +388,14 @@ export default function App() {
       Pick<SubtitleCue, "speechRate" | "voicePitch" | "actualSpeechMs" | "tempoApplied" | "audioReady">
     >
   ) => {
-    setCues((prev) => prev.map((c) => (c.index === index ? { ...c, ...patch } : c)));
+    const synthesisChanged = "speechRate" in patch || "voicePitch" in patch;
+    setCues((prev) =>
+      prev.map((c) =>
+        c.index === index
+          ? { ...c, ...patch, ...(synthesisChanged ? { audioReady: false } : {}) }
+          : c
+      )
+    );
   };
 
   const handleUpdateCueTiming = (index: number, startMs: number, endMs: number) => {
@@ -379,6 +420,23 @@ export default function App() {
       ...prev,
       pronunciationGlossary: nextGlossary,
     }));
+    setCues((prev) => prev.map((cue) => ({ ...cue, audioReady: false })));
+  };
+
+  const handleSettingsChange = (next: DubbingSettings) => {
+    const synthesisChanged =
+      settings.targetLanguage !== next.targetLanguage ||
+      settings.voiceId !== next.voiceId ||
+      settings.geminiVoiceName !== next.geminiVoiceName ||
+      settings.ttsEngine !== next.ttsEngine ||
+      settings.speechRate !== next.speechRate ||
+      settings.voicePitch !== next.voicePitch ||
+      settings.syncTiming !== next.syncTiming ||
+      settings.pronunciationGlossary !== next.pronunciationGlossary;
+    if (synthesisChanged) {
+      setCues((prev) => prev.map((cue) => ({ ...cue, audioReady: false })));
+    }
+    setSettings(next);
   };
 
   const activeCue = useMemo(
@@ -619,6 +677,7 @@ export default function App() {
               onDrop={(e) => {
                 e.preventDefault();
                 setDragOver(false);
+                if (uploading || isRunning) return;
                 const f = e.dataTransfer.files?.[0];
                 if (f) handleVideoFile(f);
               }}
@@ -816,6 +875,7 @@ export default function App() {
             <SubtitleInspector
               videoId={videoMeta?.videoId || null}
               jobId={job?.jobId || null}
+              jobStage={job?.stage || null}
               cues={cues}
               originalSrt={
                 cues.length > 0
@@ -857,7 +917,7 @@ export default function App() {
       <SettingsModal
         open={settingsOpen}
         settings={settings}
-        onChange={setSettings}
+        onChange={handleSettingsChange}
         onClose={() => setSettingsOpen(false)}
       />
 
@@ -867,7 +927,7 @@ export default function App() {
         settings={settings}
         canInstantRemix={Boolean(videoMeta && cues.length > 0)}
         isBusy={Boolean(isRunning)}
-        onChange={setSettings}
+        onChange={handleSettingsChange}
         onApplyMix={handleApplyAudioMix}
         onClose={() => setMixerOpen(false)}
       />

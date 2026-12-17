@@ -668,16 +668,30 @@ app.post("/api/dub/remix-audio", async (req: Request, res: Response) => {
         );
       }
 
+      const updatedCues = [...cues];
       const cueRefs: Array<{ wavPath: string; startMs: number }> = [];
-      for (let i = 0; i < cues.length; i++) {
-        const cue = cues[i];
+      for (let i = 0; i < updatedCues.length; i++) {
+        if (signal.aborted) throw new Error("ABORTED_BY_USER");
+        const cue = updatedCues[i];
         const wavPath = path.join(cuesDir, `cue_${cue.index}.wav`);
-        if (fs.existsSync(wavPath)) {
+        if (cue.audioReady && fs.existsSync(wavPath)) {
           cueRefs.push({ wavPath, startMs: cue.startMs });
         } else {
-          const nextStart = i + 1 < cues.length ? cues[i + 1].startMs : null;
+          const nextStart = i + 1 < updatedCues.length ? updatedCues[i + 1].startMs : null;
           const synth = await synthesizeAndAlignCue(cue, nextStart, settings, cuesDir, signal, trackProc);
           cueRefs.push({ wavPath: synth.wavPath, startMs: cue.startMs });
+          updatedCues[i] = {
+            ...cue,
+            actualSpeechMs: synth.actualSpeechMs,
+            tempoApplied: synth.tempoApplied,
+            audioReady: true,
+          };
+          updateJob(activeJob, {
+            progress: 65 + Math.round(((i + 1) / updatedCues.length) * 15),
+            cues: [...updatedCues],
+            message: `Refreshing voice cue ${i + 1} of ${updatedCues.length}...`,
+            messageKm: `កំពុងធ្វើបច្ចុប្បន្នភាពសំឡេងឃ្លាទី ${i + 1}/${updatedCues.length}...`,
+          });
         }
       }
 
@@ -703,7 +717,8 @@ app.post("/api/dub/remix-audio", async (req: Request, res: Response) => {
       updateJob(activeJob, {
         stage: "completed",
         progress: 100,
-        cues: [...cues],
+        cues: [...updatedCues],
+        translatedSrt: buildSrtString(updatedCues, "translatedText"),
         dubbedVideoUrl: `/api/dub/media/${videoId}/dubbed_final.mp4?t=${ts}`,
         backgroundAudioUrl:
           settings.audioMode === "preserve_bgm" && fs.existsSync(bgStemPath)
@@ -791,7 +806,19 @@ app.get("/api/dub/media/:videoId/:file", (req: Request, res: Response) => {
   }
 
   const stat = fs.statSync(filePath);
-  const contentType = file.endsWith(".wav") ? "audio/wav" : "video/mp4";
+  const sourceExtension = path.extname(videos.get(videoId)?.meta.filename || "").toLowerCase();
+  const sourceVideoType: Record<string, string> = {
+    ".mp4": "video/mp4",
+    ".mov": "video/quicktime",
+    ".webm": "video/webm",
+    ".mkv": "video/x-matroska",
+    ".avi": "video/x-msvideo",
+  };
+  const contentType = file.endsWith(".wav")
+    ? "audio/wav"
+    : file === "input.mp4"
+      ? sourceVideoType[sourceExtension] || "application/octet-stream"
+      : "video/mp4";
   const range = req.headers.range;
 
   if (range) {

@@ -223,8 +223,16 @@ export async function probeVideo(
   const videoStream = streams.find((s) => s.codec_type === "video");
   const audioStream = streams.find((s) => s.codec_type === "audio");
 
+  if (!videoStream) {
+    throw new Error("The selected file does not contain a video track. Please choose a video file.");
+  }
+
   const durationSec = Number(parsed.format?.duration ?? videoStream?.duration ?? 0);
-  const durationMs = Math.max(1000, Math.round(durationSec * 1000));
+  if (!Number.isFinite(durationSec) || durationSec <= 0) {
+    throw new Error("Unable to read the video duration. Please choose a valid video file.");
+  }
+
+  const durationMs = Math.max(1, Math.round(durationSec * 1000));
   const width = Number(videoStream?.width ?? 1280);
   const height = Number(videoStream?.height ?? 720);
   const hasAudio = Boolean(audioStream);
@@ -311,6 +319,17 @@ export function formatSrtTime(ms: number): string {
   return `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}:${String(
     seconds
   ).padStart(2, "0")},${String(millis).padStart(3, "0")}`;
+}
+
+function normalizeCueRange(startValue: number, endValue: number, durationMs: number) {
+  const safeDuration = Math.max(1, Math.round(durationMs));
+  const minCueMs = Math.min(400, safeDuration);
+  const maxStartMs = safeDuration - minCueMs;
+  const safeStart = Number.isFinite(startValue) ? Math.round(startValue) : 0;
+  const startMs = Math.max(0, Math.min(maxStartMs, safeStart));
+  const safeEnd = Number.isFinite(endValue) ? Math.round(endValue) : startMs + minCueMs;
+  const endMs = Math.min(safeDuration, Math.max(startMs + minCueMs, safeEnd));
+  return { startMs, endMs };
 }
 
 export function parseSrtTimestamp(ts: string): number {
@@ -572,8 +591,11 @@ export async function transcribeAudioToCues(
     cues = parsed
       .filter((item) => item.text && item.text.trim().length > 0)
       .map((item, idx) => {
-        const startMs = Math.max(0, Math.min(durationMs - 400, Number(item.startMs) || 0));
-        const endMs = Math.max(startMs + 450, Math.min(durationMs, Number(item.endMs) || startMs + 2000));
+        const rawStart = Number(item.startMs);
+        const rawEnd = Number(item.endMs);
+        const startValue = Number.isFinite(rawStart) ? rawStart : 0;
+        const endValue = Number.isFinite(rawEnd) ? rawEnd : startValue + 2000;
+        const { startMs, endMs } = normalizeCueRange(startValue, endValue, durationMs);
         return {
           index: idx + 1,
           startMs,
@@ -589,8 +611,7 @@ export async function transcribeAudioToCues(
   // Clamp and normalize all cues sequentially
   return cues
     .map((c, idx) => {
-      const startMs = Math.max(0, Math.min(durationMs - 300, c.startMs));
-      const endMs = Math.max(startMs + 400, Math.min(durationMs, c.endMs));
+      const { startMs, endMs } = normalizeCueRange(c.startMs, c.endMs, durationMs);
       return {
         ...c,
         index: idx + 1,
@@ -620,8 +641,8 @@ export function applyPronunciationGlossary(
 
   if (active.length === 0) return text;
 
-  let result = text;
-  for (const entry of active) {
+  const matches: Array<{ start: number; end: number; priority: number; phonetic: string }> = [];
+  active.forEach((entry, priority) => {
     const rawTerm = entry.term.trim();
     const phonetic = entry.phonetic.trim();
     const escaped = escapeRegExp(rawTerm);
@@ -631,10 +652,30 @@ export function applyPronunciationGlossary(
     const suffix = endsAsciiWord ? "(?![A-Za-z0-9_])" : "";
     const flags = entry.caseSensitive ? "g" : "gi";
     const regex = new RegExp(`${prefix}${escaped}${suffix}`, flags);
-    result = result.replace(regex, () => phonetic);
+    for (const match of text.matchAll(regex)) {
+      if (match.index === undefined) continue;
+      matches.push({
+        start: match.index,
+        end: match.index + match[0].length,
+        priority,
+        phonetic,
+      });
+    }
+  });
+
+  // Resolve overlapping terms against the original text, preferring longer
+  // terms. Building the output once prevents inserted phonetic text from being
+  // matched and rewritten by later glossary entries.
+  matches.sort((a, b) => a.start - b.start || a.priority - b.priority);
+  let cursor = 0;
+  let result = "";
+  for (const match of matches) {
+    if (match.start < cursor) continue;
+    result += text.slice(cursor, match.start) + match.phonetic;
+    cursor = match.end;
   }
 
-  return result;
+  return result + text.slice(cursor);
 }
 
 export async function translateCues(

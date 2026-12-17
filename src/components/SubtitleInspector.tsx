@@ -17,6 +17,7 @@ import {
   RotateCcw,
 } from "lucide-react";
 import type {
+  DubbingStage,
   DubbingSettings,
   PronunciationCategory,
   PronunciationEntry,
@@ -29,6 +30,7 @@ import { fetchApiJson, parseApiJson } from "../utils/api";
 interface SubtitleInspectorProps {
   videoId: string | null;
   jobId: string | null;
+  jobStage: DubbingStage | null;
   cues: SubtitleCue[];
   originalSrt: string;
   translatedSrt: string;
@@ -83,6 +85,7 @@ function createEntryId(): string {
 export const SubtitleInspector: React.FC<SubtitleInspectorProps> = ({
   videoId,
   jobId,
+  jobStage,
   cues,
   originalSrt,
   translatedSrt,
@@ -160,6 +163,28 @@ export const SubtitleInspector: React.FC<SubtitleInspectorProps> = ({
     };
   }, []);
 
+  useEffect(() => {
+    previewAudioRef.current?.pause();
+    previewAudioRef.current = null;
+    if (previewUrlRef.current) {
+      URL.revokeObjectURL(previewUrlRef.current);
+      previewUrlRef.current = null;
+    }
+    setHasEdits(false);
+    setDirtyCues({});
+    setPlayingCueIdx(null);
+    setSynthesizingCueIdx(null);
+  }, [videoId]);
+
+  useEffect(() => {
+    // Keep edits available if a remix fails; clear them only when their audio
+    // has actually rendered successfully or a fresh transcription starts.
+    if (jobStage === "extract_srt" || jobStage === "completed") {
+      setHasEdits(false);
+      setDirtyCues({});
+    }
+  }, [jobId, jobStage]);
+
   const commitGlossary = (next: PronunciationEntry[]) => {
     onUpdateGlossary(next);
     if (cues.length > 0) {
@@ -185,7 +210,12 @@ export const SubtitleInspector: React.FC<SubtitleInspectorProps> = ({
   const handlePlayCueAudio = async (cue: SubtitleCue, nextCueStartMs: number | null) => {
     if (!videoId) return;
 
-    previewAudioRef.current?.pause();
+    if (previewAudioRef.current) {
+      previewAudioRef.current.onended = null;
+      previewAudioRef.current.onerror = null;
+      previewAudioRef.current.pause();
+    }
+    setPlayingCueIdx(null);
 
     const needsResynth = Boolean(dirtyCues[cue.index]) || !cue.audioReady;
     let audioUrl = `/api/dub/cue-audio/${videoId}/${cue.index}?t=${Date.now()}`;
@@ -435,7 +465,12 @@ export const SubtitleInspector: React.FC<SubtitleInspectorProps> = ({
     const text = phoneticText.trim();
     if (!text) return;
 
-    previewAudioRef.current?.pause();
+    if (previewAudioRef.current) {
+      previewAudioRef.current.onended = null;
+      previewAudioRef.current.onerror = null;
+      previewAudioRef.current.pause();
+    }
+    setPlayingCueIdx(null);
     if (previewUrlRef.current) {
       URL.revokeObjectURL(previewUrlRef.current);
       previewUrlRef.current = null;
@@ -547,10 +582,7 @@ export const SubtitleInspector: React.FC<SubtitleInspectorProps> = ({
           <button
             type="button"
             disabled={isBusy}
-            onClick={() => {
-              setHasEdits(false);
-              onApplyRemix();
-            }}
+            onClick={onApplyRemix}
             className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white rounded-lg transition-colors whitespace-nowrap shrink-0"
           >
             <RefreshCw className="w-3.5 h-3.5" />
