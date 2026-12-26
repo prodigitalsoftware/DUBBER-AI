@@ -13,7 +13,7 @@ import type {
   VoiceEffectPreset,
 } from "../src/types/dubbing.ts";
 
-const JOBS_ROOT = "/tmp/dubcraft-studio";
+const JOBS_ROOT = process.env.DUB_DATA_DIR || "/tmp/dubcraft-studio";
 fs.mkdirSync(JOBS_ROOT, { recursive: true });
 
 // Lazy-initialized Gemini clients so server stays healthy even if key is added later

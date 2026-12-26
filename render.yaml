@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: dubber-ai
+    runtime: docker
+    plan: starter
+    healthCheckPath: /api/health
+    disk:
+      name: dubber-ai-data
+      mountPath: /var/data
+      sizeGB: 10
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DUB_DATA_DIR
+        value: /var/data/dubcraft-studio
+      - key: PORT
+        value: "3000"
+      # Add your AI provider keys in the Render dashboard, not in source control.

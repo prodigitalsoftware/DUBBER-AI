@@ -31,7 +31,8 @@ import {
 const app = express();
 app.use(express.json({ limit: "10mb" }));
 
-const UPLOAD_TMP = "/tmp/dubcraft-studio/uploads";
+const DATA_ROOT = process.env.DUB_DATA_DIR || "/tmp/dubcraft-studio";
+const UPLOAD_TMP = path.join(DATA_ROOT, "uploads");
 fs.mkdirSync(UPLOAD_TMP, { recursive: true });
 
 const upload = multer({
@@ -75,6 +76,11 @@ function registerProc(job: ActiveJob, proc: ChildProcess) {
   proc.on("close", () => job.activeProcs.delete(proc));
   proc.on("error", () => job.activeProcs.delete(proc));
 }
+
+// Health check: confirms requests are reaching the Express API server.
+app.get("/api/health", (_req: Request, res: Response) => {
+  return res.json({ ok: true, service: "dubber-ai-api" });
+});
 
 // 1. Upload & Analyze Video (single request for small files)
 app.post("/api/dub/upload", upload.single("video"), async (req: Request, res: Response) => {
